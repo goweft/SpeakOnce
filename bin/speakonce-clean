@@ -12,9 +12,13 @@ txt = (sys.argv[1] if len(sys.argv) > 1 else sys.stdin.read()).strip()
 if not txt:
     sys.exit(0)
 
+# Output budget scales with the input: cleaned text is about the same length as the
+# dictation, so ~3 tokens per word plus headroom. Floor of 256 keeps short inputs snappy.
+budget = max(256, 3 * len(txt.split()) + 64)
+
 req = {
   "model": MODEL, "stream": False,
-  "options": {"temperature": 0.1, "num_predict": 256},
+  "options": {"temperature": 0.1, "num_predict": budget},
   "messages": [
     {"role": "system", "content": "You clean up raw speech-to-text dictation. Fix grammar, punctuation, and capitalization, and remove filler words (um, uh, like, you know) and accidental repeated words. Keep the speaker's meaning and wording otherwise. Reply with ONLY the corrected text - no preamble, no quotes, no notes, no explanation."},
     {"role": "user", "content": "um so yeah i think the the build is is broken on main right now"},
@@ -25,7 +29,11 @@ req = {
 try:
     data = json.dumps(req).encode()
     r = urllib.request.urlopen(URL, data=data, timeout=60)
-    out = json.load(r).get("message", {}).get("content", "")
+    resp = json.load(r)
+    if resp.get("done_reason") == "length":
+        print(txt)   # hit the output limit: result would be truncated, keep the raw transcript
+        sys.exit(0)
+    out = resp.get("message", {}).get("content", "")
     out = re.sub(r"<think>.*?</think>", "", out, flags=re.S).strip()
     if len(out) >= 2 and out[0] in "\"'" and out[-1] == out[0]:
         out = out[1:-1].strip()

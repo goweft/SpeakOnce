@@ -3,33 +3,57 @@
 #   (no arg)  raw transcription, fastest
 #   clean     route the transcript through a local Ollama model first
 # Configurable via env (see README): SPEAKONCE_MODEL, SPEAKONCE_WHISPER,
-# SPEAKONCE_PACKS, SPEAKONCE_DEVICE, SPEAKONCE_CLEAN.
+# SPEAKONCE_PACKS, SPEAKONCE_DEVICE, SPEAKONCE_CLEAN. Defaults can also be set
+# in ~/.config/speakonce/env (written by setup.sh); explicit env vars win.
 set -u
+
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}/speakonce/env"
+[ -r "$CONF" ] && . "$CONF"
 
 WHISPER="${SPEAKONCE_WHISPER:-$HOME/whisper.cpp/build/bin/whisper-cli}"
 MODEL="${SPEAKONCE_MODEL:-$HOME/whisper.cpp/models/ggml-small.en.bin}"
 PACK_DIR="${SPEAKONCE_PACKS:-$HOME/.config/speakonce/packs}"
 CLEAN_BIN="${SPEAKONCE_CLEAN:-$HOME/.local/bin/speakonce-clean}"
 DEVICE="${SPEAKONCE_DEVICE:-}"          # empty = system default input device
-WAV="${TMPDIR:-/tmp}/speakonce.wav"
-PIDF="${TMPDIR:-/tmp}/speakonce.pid"
 MODE="${1:-raw}"
+
+# Private per-user runtime dir: recordings and state never land in shared /tmp.
+RUN="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/speakonce"
+umask 077                                # recordings readable by this user only
+mkdir -p "$RUN" && chmod 700 "$RUN"
+STATE="$RUN/state"                       # "<pid> <wav>" while a recording is active
 
 export DISPLAY="${DISPLAY:-:0}" XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}"
 note(){ command -v notify-send >/dev/null && notify-send -t "${2:-1500}" "SpeakOnce" "$1" 2>/dev/null; }
 el(){ awk -v a="$1" -v b="$2" 'BEGIN{printf "%.1f", b-a}'; }
 vocab(){ cat "$PACK_DIR"/*.txt 2>/dev/null | tr '\n' ' '; }   # whisper bias prompt
+is_recorder(){ [ -n "${1:-}" ] && [ "$(cat "/proc/$1/comm" 2>/dev/null)" = "parecord" ]; }
+wav_bytes(){ stat -c %s "$1" 2>/dev/null || echo 0; }
 
-if [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF" 2>/dev/null)" 2>/dev/null; then
+read -r PID WAV < "$STATE" 2>/dev/null || PID=""
+if is_recorder "$PID"; then
   # STOP: finalize recording, transcribe on GPU, type the result
-  kill -INT "$(cat "$PIDF")" 2>/dev/null; rm -f "$PIDF"; sleep 0.3
+  rm -f "$STATE"                          # a new start may begin now; it gets its own WAV
+  kill -INT "$PID" 2>/dev/null
+  for _ in $(seq 40); do kill -0 "$PID" 2>/dev/null || break; sleep 0.05; done   # <=2s for exit
+  kill -0 "$PID" 2>/dev/null && kill -KILL "$PID" 2>/dev/null
+  if [ "$(wav_bytes "$WAV")" -le 44 ]; then     # WAV header only: no frames ever arrived
+    rm -f "$WAV"; note "no audio captured - check input device (SPEAKONCE_DEVICE / pactl list sources short)" 4000; exit 1
+  fi
   note "transcribing..."
   PROMPT="$(vocab)"; PROMPT_ARGS=()
   [ -n "$PROMPT" ] && PROMPT_ARGS=(--prompt "$PROMPT")
   S0=$(date +%s.%N)
-  TEXT=$("$WHISPER" -m "$MODEL" -f "$WAV" "${PROMPT_ARGS[@]}" -np -nt 2>/dev/null \
-        | tr '\n' ' ' | sed -E 's/\[[^]]*\]//g; s/  +/ /g; s/^ +//; s/ +$//')
+  "$WHISPER" -m "$MODEL" -f "$WAV" "${PROMPT_ARGS[@]}" -np -nt >"$RUN/whisper.out" 2>"$RUN/whisper.err"
+  RC=$?
   S1=$(date +%s.%N)
+  rm -f "$WAV"                            # recording is not retained once transcribed
+  if [ "$RC" -ne 0 ]; then
+    rm -f "$RUN/whisper.out"
+    note "transcription failed (whisper exit $RC): $(tail -n1 "$RUN/whisper.err" 2>/dev/null)" 5000; exit 1
+  fi
+  TEXT=$(tr '\n' ' ' < "$RUN/whisper.out" | sed -E 's/\[[^]]*\]//g; s/  +/ /g; s/^ +//; s/ +$//')
+  rm -f "$RUN/whisper.out"                # transcript text is not retained either
   if [ "$MODE" = "clean" ] && [ -n "$TEXT" ] && [ -x "$CLEAN_BIN" ]; then
     note "cleaning..."; TEXT=$("$CLEAN_BIN" "$TEXT" 2>/dev/null)
   fi
@@ -46,13 +70,26 @@ if [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF" 2>/dev/null)" 2>/dev/null; then
   fi
 else
   # START: record from the chosen device (or the default input)
-  rm -f "$WAV"
+  rm -f "$STATE"                          # stale state from a crashed recorder
+  WAV="$RUN/rec-$(date +%s%N).wav"        # unique per recording
   if [ -n "$DEVICE" ]; then
-    parecord --device="$DEVICE" --rate=16000 --channels=1 --format=s16le --file-format=wav "$WAV" &
+    # PipeWire's parecord silently falls back to the default source for an unknown
+    # device name, so check the name exists before recording.
+    if ! pactl list sources short 2>/dev/null | awk '{print $2}' | grep -qxF -- "$DEVICE"; then
+      note "input device not found: $DEVICE (see: pactl list sources short)" 4000; exit 1
+    fi
+    parecord --device="$DEVICE" --rate=16000 --channels=1 --format=s16le --file-format=wav "$WAV" \
+      </dev/null >/dev/null 2>"$RUN/parecord.err" &
   else
-    parecord --rate=16000 --channels=1 --format=s16le --file-format=wav "$WAV" &
+    parecord --rate=16000 --channels=1 --format=s16le --file-format=wav "$WAV" \
+      </dev/null >/dev/null 2>"$RUN/parecord.err" &
   fi
-  echo $! > "$PIDF"
+  PID=$!
+  sleep 0.5
+  if ! is_recorder "$PID"; then           # exited already: bad device, no audio server, ...
+    rm -f "$WAV"; note "recorder failed to start: $(tail -n1 "$RUN/parecord.err" 2>/dev/null)" 4000; exit 1
+  fi
+  echo "$PID $WAV" > "$STATE"
   [ "$MODE" = "clean" ] && M="(clean) " || M=""
   note "${M}recording... press again to stop" 3000
 fi

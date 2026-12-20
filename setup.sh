@@ -7,6 +7,7 @@ WHISPER_DIR="${SPEAKONCE_WHISPER_DIR:-$HOME/whisper.cpp}"
 MODEL_NAME="${SPEAKONCE_MODEL_NAME:-small.en}"
 BIN="$HOME/.local/bin"
 PACKS="$HOME/.config/speakonce/packs"
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}/speakonce/env"
 
 say(){ printf '\n\033[1;36m==>\033[0m %s\n' "$*"; }
 
@@ -29,6 +30,17 @@ mkdir -p "$BIN" "$PACKS"
 install -m 0755 "$REPO/bin/speakonce"       "$BIN/speakonce"
 install -m 0755 "$REPO/bin/speakonce-clean" "$BIN/speakonce-clean"
 cp -n "$REPO"/packs/*.txt "$PACKS"/ 2>/dev/null || true
+
+say "Writing $CONF (so the hotkey command uses the same whisper dir and model)"
+mkdir -p "$(dirname "$CONF")"
+cat > "$CONF" <<EOT
+# Written by setup.sh. Defaults for the speakonce command; env vars set in the
+# shell override these (the := only fills unset variables).
+: "\${SPEAKONCE_WHISPER:=$WHISPER_DIR/build/bin/whisper-cli}"
+: "\${SPEAKONCE_MODEL:=$WHISPER_DIR/models/ggml-$MODEL_NAME.bin}"
+: "\${SPEAKONCE_PACKS:=$PACKS}"
+: "\${SPEAKONCE_CLEAN:=$BIN/speakonce-clean}"
+EOT
 case ":$PATH:" in *":$BIN:"*) ;; *) echo "   NOTE: add $BIN to your PATH";; esac
 
 say "Verifying GPU transcription"
