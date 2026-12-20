@@ -30,7 +30,7 @@ vocab(){ cat "$PACK_DIR"/*.txt 2>/dev/null | tr '\n' ' '; }   # whisper bias pro
 is_recorder(){ [ -n "${1:-}" ] && [ "$(cat "/proc/$1/comm" 2>/dev/null)" = "parecord" ]; }
 wav_bytes(){ stat -c %s "$1" 2>/dev/null || echo 0; }
 
-read -r PID WAV < "$STATE" 2>/dev/null || PID=""
+PID=""; WAV=""; [ -r "$STATE" ] && read -r PID WAV < "$STATE"
 if is_recorder "$PID"; then
   # STOP: finalize recording, transcribe on GPU, type the result
   rm -f "$STATE"                          # a new start may begin now; it gets its own WAV
