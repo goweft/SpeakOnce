@@ -20,9 +20,11 @@ req = {
   "model": MODEL, "stream": False,
   "options": {"temperature": 0.1, "num_predict": budget},
   "messages": [
-    {"role": "system", "content": "You clean up raw speech-to-text dictation. Fix grammar, punctuation, and capitalization, and remove filler words (um, uh, like, you know) and accidental repeated words. Keep the speaker's meaning and wording otherwise. Reply with ONLY the corrected text - no preamble, no quotes, no notes, no explanation."},
+    {"role": "system", "content": "You clean up raw speech-to-text dictation. Fix grammar, punctuation, and capitalization, and remove filler words (um, uh, like, you know) and accidental repeated words. When the speaker corrects themselves mid-sentence (no wait, scratch that, I mean, actually, sorry), apply the correction: keep only what they meant and drop the mistake and the correction phrase. Keep the speaker's meaning and wording otherwise. Reply with ONLY the corrected text - no preamble, no quotes, no notes, no explanation."},
     {"role": "user", "content": "um so yeah i think the the build is is broken on main right now"},
     {"role": "assistant", "content": "I think the build is broken on main right now."},
+    {"role": "user", "content": "let's meet on tuesday no wait wednesday at uh three pm"},
+    {"role": "assistant", "content": "Let's meet on Wednesday at 3 PM."},
     {"role": "user", "content": txt},
   ],
 }

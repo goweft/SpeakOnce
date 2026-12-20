@@ -44,7 +44,7 @@ if is_recorder "$PID"; then
   PROMPT="$(vocab)"; PROMPT_ARGS=()
   [ -n "$PROMPT" ] && PROMPT_ARGS=(--prompt "$PROMPT")
   S0=$(date +%s.%N)
-  "$WHISPER" -m "$MODEL" -f "$WAV" "${PROMPT_ARGS[@]}" -np -nt >"$RUN/whisper.out" 2>"$RUN/whisper.err"
+  "$WHISPER" -m "$MODEL" -f "$WAV" "${PROMPT_ARGS[@]}" -np -nt --suppress-nst >"$RUN/whisper.out" 2>"$RUN/whisper.err"
   RC=$?
   S1=$(date +%s.%N)
   rm -f "$WAV"                            # recording is not retained once transcribed
@@ -52,7 +52,7 @@ if is_recorder "$PID"; then
     rm -f "$RUN/whisper.out"
     note "transcription failed (whisper exit $RC): $(tail -n1 "$RUN/whisper.err" 2>/dev/null)" 5000; exit 1
   fi
-  TEXT=$(tr '\n' ' ' < "$RUN/whisper.out" | sed -E 's/\[[^]]*\]//g; s/  +/ /g; s/^ +//; s/ +$//')
+  TEXT=$(tr '\n' ' ' < "$RUN/whisper.out" | sed -E 's/\[[^]]*\]//g; s/\([^)]*\)//g; s/\*[^*]*\*//g; s/  +/ /g; s/ +([.,!?])/\1/g; s/^ +//; s/ +$//')   # drop [..] (..) *..* noise tags
   rm -f "$RUN/whisper.out"                # transcript text is not retained either
   if [ "$MODE" = "clean" ] && [ -n "$TEXT" ] && [ -x "$CLEAN_BIN" ]; then
     note "cleaning..."; TEXT=$("$CLEAN_BIN" "$TEXT" 2>/dev/null)
