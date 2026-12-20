@@ -3,7 +3,8 @@
 #   (no arg)  raw transcription, fastest
 #   clean     route the transcript through a local Ollama model first
 # Configurable via env (see README): SPEAKONCE_MODEL, SPEAKONCE_WHISPER,
-# SPEAKONCE_PACKS, SPEAKONCE_DEVICE, SPEAKONCE_CLEAN. Defaults can also be set
+# SPEAKONCE_PACKS, SPEAKONCE_DEVICE, SPEAKONCE_CLEAN, SPEAKONCE_SERVER,
+# SPEAKONCE_THREADS. Defaults can also be set
 # in ~/.config/speakonce/env (written by setup.sh); explicit env vars win.
 set -u
 
@@ -15,6 +16,8 @@ MODEL="${SPEAKONCE_MODEL:-$HOME/whisper.cpp/models/ggml-small.en.bin}"
 PACK_DIR="${SPEAKONCE_PACKS:-$HOME/.config/speakonce/packs}"
 CLEAN_BIN="${SPEAKONCE_CLEAN:-$HOME/.local/bin/speakonce-clean}"
 DEVICE="${SPEAKONCE_DEVICE:-}"          # empty = system default input device
+SERVER="${SPEAKONCE_SERVER-http://127.0.0.1:8178}"   # whisper-server with the model kept loaded; empty = never use it
+THREADS="${SPEAKONCE_THREADS:-$(n=$(nproc 2>/dev/null || echo 4); [ "$n" -gt 12 ] && n=12; echo "$n")}"
 MODE="${1:-raw}"
 
 # Private per-user runtime dir: recordings and state never land in shared /tmp.
@@ -44,8 +47,17 @@ if is_recorder "$PID"; then
   PROMPT="$(vocab)"; PROMPT_ARGS=()
   [ -n "$PROMPT" ] && PROMPT_ARGS=(--prompt "$PROMPT")
   S0=$(date +%s.%N)
-  "$WHISPER" -m "$MODEL" -f "$WAV" "${PROMPT_ARGS[@]}" -np -nt --suppress-nst >"$RUN/whisper.out" 2>"$RUN/whisper.err"
-  RC=$?
+  RC=1
+  if [ -n "$SERVER" ]; then               # fast path: model already loaded in whisper-server
+    SRV_ARGS=(); [ -n "$PROMPT" ] && SRV_ARGS=(--form-string "prompt=$PROMPT")
+    curl -sf -m 120 "$SERVER/inference" -F "file=@$WAV" -F response_format=text -F suppress_nst=true \
+      "${SRV_ARGS[@]}" >"$RUN/whisper.out" 2>"$RUN/whisper.err"
+    RC=$?
+  fi
+  if [ "$RC" -ne 0 ]; then                # no server (or it failed): load the model for this one run
+    "$WHISPER" -m "$MODEL" -f "$WAV" "${PROMPT_ARGS[@]}" -t "$THREADS" -np -nt --suppress-nst >"$RUN/whisper.out" 2>"$RUN/whisper.err"
+    RC=$?
+  fi
   S1=$(date +%s.%N)
   rm -f "$WAV"                            # recording is not retained once transcribed
   if [ "$RC" -ne 0 ]; then

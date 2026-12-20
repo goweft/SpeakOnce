@@ -19,7 +19,7 @@ sudo apt-get install -y build-essential cmake git curl python3 jq \
 say "Building whisper.cpp with the Vulkan backend"
 [ -d "$WHISPER_DIR" ] || git clone --depth 1 https://github.com/ggml-org/whisper.cpp "$WHISPER_DIR"
 cmake -S "$WHISPER_DIR" -B "$WHISPER_DIR/build" -DGGML_VULKAN=ON -DCMAKE_BUILD_TYPE=Release
-cmake --build "$WHISPER_DIR/build" -j"$(nproc)" --target whisper-cli
+cmake --build "$WHISPER_DIR/build" -j"$(nproc)" --target whisper-cli whisper-server
 
 say "Downloading the $MODEL_NAME model"
 [ -f "$WHISPER_DIR/models/ggml-$MODEL_NAME.bin" ] || \
@@ -42,6 +42,28 @@ cat > "$CONF" <<EOT
 : "\${SPEAKONCE_CLEAN:=$BIN/speakonce-clean}"
 EOT
 case ":$PATH:" in *":$BIN:"*) ;; *) echo "   NOTE: add $BIN to your PATH";; esac
+
+if command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1; then
+  say "Installing the whisper-server user service (keeps the model loaded, so stopping a dictation is fast)"
+  UNIT="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/speakonce-whisper.service"
+  T=$(nproc); [ "$T" -gt 12 ] && T=12
+  mkdir -p "$(dirname "$UNIT")"
+  cat > "$UNIT" <<EOT
+[Unit]
+Description=SpeakOnce whisper-server (keeps the speech model loaded)
+
+[Service]
+ExecStart=$WHISPER_DIR/build/bin/whisper-server -m $WHISPER_DIR/models/ggml-$MODEL_NAME.bin --host 127.0.0.1 --port 8178 -t $T
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+EOT
+  systemctl --user daemon-reload
+  systemctl --user enable --now speakonce-whisper.service || true
+else
+  echo "   No systemd user session: speakonce will load the model on each dictation (slower, still works)."
+fi
 
 say "Verifying GPU transcription"
 "$WHISPER_DIR/build/bin/whisper-cli" -m "$WHISPER_DIR/models/ggml-$MODEL_NAME.bin" \
